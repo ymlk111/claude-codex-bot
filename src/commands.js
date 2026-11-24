@@ -1,0 +1,107 @@
+// スラッシュコマンドの定義。
+import { SlashCommandBuilder } from 'discord.js';
+import { AGENTS } from './agents/index.js';
+
+const MAX_CHOICES = 25; // Discord の選択肢の上限
+
+/** `/set` で「.env の既定に戻す」を選んだときの値 */
+export const RESET_VALUE = 'default';
+const RESET_CHOICE = { name: '（既定に戻す）', value: RESET_VALUE };
+
+const toChoices = (values) => values.slice(0, MAX_CHOICES).map((v) => ({ name: v, value: v }));
+
+/** スレッドのエージェントが分からないので、両方のモデルを「名前（Claude）」の形で並べる */
+function allModelChoices(agentSettings) {
+  const choices = [RESET_CHOICE];
+  for (const [name, agent] of Object.entries(AGENTS)) {
+    for (const model of agentSettings[name]?.models ?? agent.models) {
+      choices.push({ name: `${model}（${agent.label}）`, value: model });
+    }
+  }
+  return choices.slice(0, MAX_CHOICES);
+}
+
+function allEffortChoices() {
+  const efforts = [...new Set(Object.values(AGENTS).flatMap((a) => a.efforts))];
+  return [RESET_CHOICE, ...toChoices(efforts)].slice(0, MAX_CHOICES);
+}
+
+/**
+ * `/set` で選ばれた値を、セッションに保存する形に直す（null は「.env の既定に戻す」）。
+ * 選択肢はエージェント共通なので、そのスレッドのエージェントで使えない値はここで弾く。
+ * @param {{ model?: string | null, effort?: string | null }} chosen
+ * @param {{ label: string, models: string[], efforts: string[] }} agent
+ * @returns {{ patch: { model?: string | null, effort?: string | null }, error?: undefined } | { error: string, patch?: undefined }}
+ */
+export function parseSetOptions({ model, effort }, agent) {
+  const patch = {};
+  const reject = (value, allowed) =>
+    `\`${value}\` は ${agent.label} では使えません。${allowed.map((v) => `\`${v}\``).join(' / ')} から選んでください。`;
+
+  if (model) {
+    if (model !== RESET_VALUE && !agent.models.includes(model)) return { error: reject(model, agent.models) };
+    patch.model = model === RESET_VALUE ? null : model;
+  }
+  if (effort) {
+    if (effort !== RESET_VALUE && !agent.efforts.includes(effort)) return { error: reject(effort, agent.efforts) };
+    patch.effort = effort === RESET_VALUE ? null : effort;
+  }
+  return { patch };
+}
+
+/**
+ * @param {string[]} projectNames
+ * @param {Record<string, { models?: string[] }>} [agentSettings] モデルの選択肢（省略時は各エージェントの既定）
+ */
+export function buildCommands(projectNames, agentSettings = {}) {
+  const projects = toChoices(projectNames);
+
+  const agentCommand = (name, label) => {
+    const agent = AGENTS[name];
+    const models = agentSettings[name]?.models ?? agent.models;
+    // 必須オプションは任意オプションより前に置く必要がある
+    const command = new SlashCommandBuilder()
+      .setName(name)
+      .setDescription(`${label} に作業を依頼します（スレッドが作られ、返信で続きを指示できます）`)
+      .addStringOption((o) =>
+        o.setName('project').setDescription('作業するプロジェクト').setRequired(true).addChoices(...projects),
+      )
+      .addStringOption((o) => o.setName('prompt').setDescription('指示内容').setRequired(true).setMaxLength(6000));
+    if (models.length) {
+      command.addStringOption((o) =>
+        o.setName('model').setDescription('使うモデル（未指定なら既定）').addChoices(...toChoices(models)),
+      );
+    }
+    if (agent.efforts.length) {
+      command.addStringOption((o) =>
+        o
+          .setName('effort')
+          .setDescription('思考にかける工数。多いほど賢く、遅くなります（未指定なら既定）')
+          .addChoices(...toChoices(agent.efforts)),
+      );
+    }
+    command.addAttachmentOption((o) =>
+      o.setName('file').setDescription('渡したいファイル（複数渡すときはスレッドに返信して添付してください）'),
+    );
+    return command;
+  };
+
+  const setCommand = new SlashCommandBuilder()
+    .setName('set')
+    .setDescription('このスレッドのモデル・工数を変えます（スレッドの中で使います）')
+    .addStringOption((o) =>
+      o.setName('model').setDescription('使うモデル（スレッドのエージェントに合うものを選んでください）').addChoices(...allModelChoices(agentSettings)),
+    )
+    .addStringOption((o) => o.setName('effort').setDescription('思考にかける工数').addChoices(...allEffortChoices()))
+    .addStringOption((o) =>
+      o.setName('prompt').setDescription('変えたあとすぐ指示したい場合はここに書きます').setMaxLength(6000),
+    );
+
+  return [
+    agentCommand('claude', 'Claude Code'),
+    agentCommand('codex', 'Codex'),
+    setCommand,
+    new SlashCommandBuilder().setName('stop').setDescription('このスレッドで実行中の作業を中断します'),
+    new SlashCommandBuilder().setName('projects').setDescription('登録されているプロジェクトの一覧を表示します'),
+  ].map((c) => c.toJSON());
+}

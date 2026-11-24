@@ -1,0 +1,28 @@
+{
+  "name": "claude-codex-bot",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Discord から自宅PCの Claude Code / Codex を操作する Bot",
+  "license": "MIT",
+  "author": "ymlk111",
+  "type": "module",
+  "main": "src/index.js",
+  "keywords": [
+    "discord",
+    "discord-bot",
+    "claude-code",
+    "codex",
+    "ai-agent"
+  ],
+  "scripts": {
+    "start": "node --env-file=.env src/index.js",
+    "test": "node --test \"tests/**/*.test.js\"",
+    "try": "node --env-file-if-exists=.env scripts/try-agent.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "discord.js": "^14.28.1"
+  }
+}

@@ -1,0 +1,94 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { buildCommands, parseSetOptions, RESET_VALUE } from '../src/commands.js';
+
+test('5つのコマンドを定義し、プロジェクトを選択肢にする', () => {
+  const cmds = buildCommands(['my-app', '勤務表ツール']);
+  assert.deepEqual(cmds.map((c) => c.name), ['claude', 'codex', 'set', 'stop', 'projects']);
+  const claude = cmds[0];
+  const project = claude.options.find((o) => o.name === 'project');
+  assert.equal(project.required, true);
+  assert.deepEqual(project.choices.map((c) => c.value), ['my-app', '勤務表ツール']);
+  const prompt = claude.options.find((o) => o.name === 'prompt');
+  assert.equal(prompt.required, true);
+});
+
+test('選択肢は 25 件まで', () => {
+  const names = Array.from({ length: 30 }, (_, i) => `p${i}`);
+  const project = buildCommands(names)[1].options.find((o) => o.name === 'project');
+  assert.equal(project.choices.length, 25);
+});
+
+test('モデルと工数は任意オプションで、必須オプションより後ろに並ぶ', () => {
+  const [claude, codex] = buildCommands(['my-app'], {
+    claude: { models: ['opus', 'sonnet'] },
+    codex: { models: ['gpt-6-astra'] },
+  });
+
+  assert.deepEqual(claude.options.map((o) => o.name), ['project', 'prompt', 'model', 'effort', 'file']);
+  const model = claude.options.find((o) => o.name === 'model');
+  assert.equal(model.required, false);
+  assert.deepEqual(model.choices.map((c) => c.value), ['opus', 'sonnet']);
+  const effort = claude.options.find((o) => o.name === 'effort');
+  assert.equal(effort.required, false);
+  assert.deepEqual(effort.choices.map((c) => c.value), ['low', 'medium', 'high', 'xhigh', 'max']);
+
+  assert.deepEqual(codex.options.find((o) => o.name === 'model').choices.map((c) => c.value), ['gpt-6-astra']);
+});
+
+test('モデル候補を省略するとエージェントの既定を使う', () => {
+  const model = buildCommands(['my-app'])[0].options.find((o) => o.name === 'model');
+  assert.ok(model.choices.length > 0);
+  assert.ok(model.choices.some((c) => c.value === 'opus'));
+});
+
+test('モデル候補が空ならモデルの選択肢を出さない', () => {
+  const claude = buildCommands(['my-app'], { claude: { models: [] } })[0];
+  assert.equal(claude.options.find((o) => o.name === 'model'), undefined);
+  assert.ok(claude.options.find((o) => o.name === 'effort'), '工数は残る');
+});
+
+test('/set は両エージェントのモデルを区別できる形で並べ、すべて任意オプション', () => {
+  const set = buildCommands(['my-app'], { claude: { models: ['opus'] }, codex: { models: ['gpt-6-astra'] } })[2];
+  assert.equal(set.name, 'set');
+  assert.deepEqual(set.options.map((o) => o.name), ['model', 'effort', 'prompt']);
+  assert.ok(set.options.every((o) => !o.required), 'すべて任意');
+
+  const model = set.options.find((o) => o.name === 'model');
+  assert.deepEqual(model.choices.map((c) => c.value), [RESET_VALUE, 'opus', 'gpt-6-astra']);
+  assert.deepEqual(model.choices.map((c) => c.name), ['（既定に戻す）', 'opus（Claude）', 'gpt-6-astra（Codex）']);
+
+  // 工数はエージェントごとに違うので、両方の和集合を出す（Codex だけ ultra が使える）
+  const effort = set.options.find((o) => o.name === 'effort');
+  assert.deepEqual(effort.choices.map((c) => c.value), [RESET_VALUE, 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+});
+
+test('parseSetOptions: 指定したものだけ変え、既定に戻すと null になる', () => {
+  const agent = { label: 'Claude', models: ['opus', 'sonnet'], efforts: ['low', 'high'] };
+
+  assert.deepEqual(parseSetOptions({ model: 'sonnet' }, agent), { patch: { model: 'sonnet' } });
+  assert.deepEqual(parseSetOptions({ effort: 'high' }, agent), { patch: { effort: 'high' } });
+  assert.deepEqual(parseSetOptions({ model: 'opus', effort: 'low' }, agent), { patch: { model: 'opus', effort: 'low' } });
+  assert.deepEqual(parseSetOptions({ model: RESET_VALUE, effort: RESET_VALUE }, agent), { patch: { model: null, effort: null } });
+  assert.deepEqual(parseSetOptions({}, agent), { patch: {} }, '未指定なら何も変えない');
+});
+
+test('parseSetOptions: そのエージェントで使えない値はエラーにする', () => {
+  const agent = { label: 'Claude', models: ['opus'], efforts: ['low'] };
+  const byModel = parseSetOptions({ model: 'gpt-6-astra' }, agent);
+  assert.match(byModel.error, /gpt-6-astra.*Claude.*opus/s);
+  assert.equal(byModel.patch, undefined);
+  assert.match(parseSetOptions({ effort: 'xhigh' }, agent).error, /xhigh/);
+});
+
+test('/set の選択肢も 25 件まで', () => {
+  const models = Array.from({ length: 30 }, (_, i) => `m${i}`);
+  const set = buildCommands(['my-app'], { claude: { models }, codex: { models } })[2];
+  assert.equal(set.options.find((o) => o.name === 'model').choices.length, 25);
+});
+
+test('モデル候補も 25 件まで', () => {
+  const models = Array.from({ length: 30 }, (_, i) => `m${i}`);
+  const model = buildCommands(['my-app'], { claude: { models } })[0].options.find((o) => o.name === 'model');
+  assert.equal(model.choices.length, 25);
+});
