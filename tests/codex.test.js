@@ -31,7 +31,7 @@ test('工数の指定は -c model_reasoning_effort、未指定なら付けない
 });
 
 test('選べるモデルと工数を公開している', () => {
-  assert.ok(codex.models.includes('gpt-6-astra'));
+  assert.ok(codex.models.includes('gpt-6.2-astra'));
   assert.deepEqual(codex.efforts, ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
 });
 

@@ -37,11 +37,24 @@ Discord から、自宅やオフィスの PC で動く **Claude Code** と **Cod
 | | model | effort |
 |---|---|---|
 | `/claude` | opus / sonnet / fable | low / medium / high / xhigh / max |
-| `/codex` | gpt-6.1-sol / gpt-6-astra / gpt-6.1-terra / gpt-6-luna | low / medium / high / xhigh / max / ultra |
+| `/codex` | gpt-6.2-sol / gpt-6.2-astra / gpt-6.1-terra / gpt-6-luna | low / medium / high / xhigh / max / ultra |
+
+Codex のモデルの目安:
+
+| モデル | 向いている作業 |
+|---|---|
+| `gpt-6.2-sol` | 最新の主力。ふだんの開発 |
+| `gpt-6.2-astra` | 最上位。いちばん難しい作業 |
+| `gpt-6.1-terra` | 画像の理解やブラウザ操作が得意 |
+| `gpt-6-luna` | 速くて安い。簡単な作業 |
+
+Claude の `opus` / `sonnet` / `fable` は**エイリアス**なので、常にその時点の最新版を指します
+（`haiku` も指定できます）。特定の版に固定したいときは `.env` にフル ID を書いてください。
 
 > [!NOTE]
 > **使えるモデルは契約プランや CLI のバージョンによって変わります。**
 > 上の一覧は既定値です。`.env` の `CLAUDE_MODELS` / `CODEX_MODELS` に好きなモデル名をカンマ区切りで書けば差し替えられます。
+> **CLI が古いと新しいモデルを呼べません**（`model_not_found` になります）。まず各 CLI を更新してください。
 
 ### 会話の途中で変える
 

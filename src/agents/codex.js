@@ -90,9 +90,9 @@ function buildCommand({ prompt, resumeId, cwd, settings }) {
  * 旧世代（gpt-6-sol / gpt-5.6-*）も使えるが、よく使うものだけを並べている。
  */
 const MODELS = [
-  'gpt-6.1-sol', // 最新の主力
-  'gpt-6-astra', // 最上位。難しい作業向け
-  'gpt-6.1-terra', // Codex 向けモデル
+  'gpt-6.2-sol', // 最新の主力
+  'gpt-6.2-astra', // 最上位。難しい作業向け
+  'gpt-6.1-terra', // 画像の理解やブラウザ操作が得意
   'gpt-6-luna', // 速くて安い。簡単な作業向け
 ];
 /** `model_reasoning_effort` に指定できる値 */
