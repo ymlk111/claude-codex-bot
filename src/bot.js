@@ -78,6 +78,9 @@ export function createBot({ config, sessions, runAgent = defaultRunAgent, log = 
         case 'set':
           await setFromCommand(interaction);
           break;
+        case 'skill':
+          await skillFromCommand(interaction);
+          break;
         case 'exec':
           await execFromCommand(interaction);
           break;
@@ -268,16 +271,7 @@ export function createBot({ config, sessions, runAgent = defaultRunAgent, log = 
     const model = interaction.options.getString('model');
     const effort = interaction.options.getString('effort');
     const prompt = interaction.options.getString('prompt')?.trim();
-    const skill = interaction.options.getString('skill');
 
-    if (skill && !prompt) {
-      await interaction.reply(ephemeral('skill は prompt と一緒に指定してください（その1回だけ使います）。'));
-      return;
-    }
-    if (skill && record.agent !== 'claude') {
-      await interaction.reply(ephemeral('スキルは Claude のスレッドでだけ使えます。'));
-      return;
-    }
     if (!model && !effort && !prompt) {
       await interaction.reply(ephemeral(`このスレッドの設定\n${settingsText(record)}`));
       return;
@@ -308,16 +302,65 @@ export function createBot({ config, sessions, runAgent = defaultRunAgent, log = 
       await interaction.reply(ephemeral(`プロジェクト \`${next.project}\` が projects.json から消えているため続けられません。`));
       return;
     }
-    const chosen = [skill ? `🧩 ${skill}` : '', describeOptions(next)].filter(Boolean).join(' · ');
+    const chosen = describeOptions(next);
     await interaction.reply(`⚙ ${chosen || '既定'}\n>>> ${truncate(prompt, 1800)}`);
     void execute(channel, {
       agentName: next.agent,
       projectName: next.project,
-      prompt: withSkill(prompt, skill),
+      prompt,
       resumeId: next.sessionId ?? null,
       model: next.model ?? null,
       effort: next.effort ?? null,
     });
+  }
+
+  /**
+   * スレッドの続きとして、スキルを付けて指示する。
+   * プロジェクト・エージェント・モデル・工数はスレッドのものをそのまま使う。
+   */
+  async function skillFromCommand(interaction) {
+    const channel = interaction.channel;
+    const record = channel?.isThread() ? sessions.get(channel.id) : null;
+    if (!record) {
+      await interaction.reply(
+        ephemeral('この Bot が作ったスレッドの中で使ってください（新しく始めるときは `/claude` の skill を使います）。'),
+      );
+      return;
+    }
+    if (record.agent !== 'claude') {
+      await interaction.reply(ephemeral('スキルは Claude のスレッドでだけ使えます。'));
+      return;
+    }
+    const skill = interaction.options.getString('skill', true);
+    const prompt = interaction.options.getString('prompt', true).trim();
+    const file = interaction.options.getAttachment('file');
+
+    if (!(config.agents.claude.skills ?? []).includes(skill)) {
+      await interaction.reply(ephemeral(`スキル \`${skill}\` は選択肢にありません。`));
+      return;
+    }
+    if (running.has(channel.id)) {
+      await interaction.reply(ephemeral('まだ前の作業を実行中です。終わってから送るか、`/stop` で中断してください。'));
+      return;
+    }
+    if (!config.projects[record.project]) {
+      await interaction.reply(ephemeral(`プロジェクト \`${record.project}\` が projects.json から消えているため続けられません。`));
+      return;
+    }
+
+    const chosen = [`🧩 ${skill}`, file ? `📎 ${file.name}` : ''].filter(Boolean).join(' · ');
+    await interaction.reply(`${chosen}\n>>> ${truncate(prompt, 1800)}`);
+    void (async () => {
+      const withFiles = await receiveFiles(channel.id, withSkill(prompt, skill), file ? [file] : [], (t) => channel.send(t));
+      await execute(channel, {
+        agentName: record.agent,
+        projectName: record.project,
+        prompt: withFiles,
+        resumeId: record.sessionId ?? null,
+        model: record.model ?? null,
+        effort: record.effort ?? null,
+      });
+    })();
   }
 
   /** エージェントを介さず、PC でコマンドを1回実行する */

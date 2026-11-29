@@ -101,7 +101,14 @@ export function buildCommands(projectNames, agentSettings = {}) {
     .addStringOption((o) =>
       o.setName('prompt').setDescription('変えたあとすぐ指示したい場合はここに書きます').setMaxLength(6000),
     );
-  if (skills.length) setCommand.addStringOption(skillOption);
+
+  // スレッドの中で、続きの指示にスキルを付ける（プロジェクトもエージェントもスレッドから引き継ぐ）
+  const skillCommand = new SlashCommandBuilder()
+    .setName('skill')
+    .setDescription('このスレッドの続きとして、スキルを使って指示します（Claude のスレッドの中で使います）')
+    .addStringOption((o) => skillOption(o).setRequired(true))
+    .addStringOption((o) => o.setName('prompt').setDescription('指示内容').setRequired(true).setMaxLength(6000))
+    .addAttachmentOption((o) => o.setName('file').setDescription('渡したいファイル'));
 
   // エージェントを介さず、PC でコマンドをそのまま実行する
   const execCommand = new SlashCommandBuilder()
@@ -118,6 +125,7 @@ export function buildCommands(projectNames, agentSettings = {}) {
     agentCommand('claude', 'Claude Code'),
     agentCommand('codex', 'Codex'),
     setCommand,
+    ...(skills.length ? [skillCommand] : []),
     execCommand,
     new SlashCommandBuilder().setName('stop').setDescription('このスレッドで実行中の作業を中断します'),
     new SlashCommandBuilder().setName('projects').setDescription('登録されているプロジェクトの一覧を表示します'),

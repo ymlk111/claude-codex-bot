@@ -84,19 +84,28 @@ test('parseSetOptions: そのエージェントで使えない値はエラーに
   assert.match(parseSetOptions({ effort: 'xhigh' }, agent).error, /xhigh/);
 });
 
-test('スキルを渡すと /claude と /set に skill が出る（Codex には出ない）', () => {
+test('スキルを渡すと /claude に skill が付き、スレッド用の /skill が増える', () => {
   const skills = ['design-taste-frontend', 'frontend-design:frontend-design'];
-  const [claude, codex, set] = buildCommands(['my-app'], { claude: { models: ['opus'], skills }, codex: { models: [] } });
+  const cmds = buildCommands(['my-app'], { claude: { models: ['opus'], skills }, codex: { models: [] } });
+  assert.deepEqual(cmds.map((c) => c.name), ['claude', 'codex', 'set', 'skill', 'exec', 'stop', 'projects']);
+
+  const [claude, codex, set, skill] = cmds;
   assert.deepEqual(claude.options.find((o) => o.name === 'skill').choices.map((c) => c.value), skills);
   assert.equal(claude.options.find((o) => o.name === 'skill').required, false);
   assert.equal(codex.options.find((o) => o.name === 'skill'), undefined, 'Codex には付けない');
-  assert.deepEqual(set.options.map((o) => o.name), ['model', 'effort', 'prompt', 'skill']);
+  assert.deepEqual(set.options.map((o) => o.name), ['model', 'effort', 'prompt'], '/set はモデル・工数だけ');
+
+  // /skill はプロジェクトを聞かない（スレッドから引き継ぐ）
+  assert.deepEqual(skill.options.map((o) => o.name), ['skill', 'prompt', 'file']);
+  assert.equal(skill.options.find((o) => o.name === 'skill').required, true);
+  assert.equal(skill.options.find((o) => o.name === 'prompt').required, true);
+  assert.deepEqual(skill.options.find((o) => o.name === 'skill').choices.map((c) => c.value), skills);
 });
 
-test('スキルが無ければ skill は出さない', () => {
-  const [claude, , set] = buildCommands(['my-app'], { claude: { models: ['opus'], skills: [] } });
-  assert.equal(claude.options.find((o) => o.name === 'skill'), undefined);
-  assert.equal(set.options.find((o) => o.name === 'skill'), undefined);
+test('スキルが無ければ skill も /skill も出さない', () => {
+  const cmds = buildCommands(['my-app'], { claude: { models: ['opus'], skills: [] } });
+  assert.equal(cmds[0].options.find((o) => o.name === 'skill'), undefined);
+  assert.ok(!cmds.some((c) => c.name === 'skill'));
 });
 
 test('/set の選択肢も 25 件まで', () => {
