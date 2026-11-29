@@ -85,7 +85,7 @@ function buildCommand({ prompt, resumeId, cwd, settings }) {
 }
 
 /** コマンドの選択肢に出すモデル（`.env` の CLAUDE_MODELS で差し替え可） */
-const MODELS = ['opus', 'sonnet', 'fable'];
+const MODELS = ['opus', 'sonnet', 'fable', 'haiku'];
 /** `claude --effort` が受け付ける値 */
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 

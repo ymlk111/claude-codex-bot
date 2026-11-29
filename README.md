@@ -37,7 +37,7 @@ Discord から、自宅やオフィスの PC で動く **Claude Code** と **Cod
 
 | | model | effort |
 |---|---|---|
-| `/claude` | opus / sonnet / fable | low / medium / high / xhigh / max |
+| `/claude` | opus / sonnet / fable / haiku | low / medium / high / xhigh / max |
 | `/codex` | gpt-6.2-sol / gpt-6.2-astra / gpt-6.1-terra / gpt-6-luna | low / medium / high / xhigh / max / ultra |
 
 Codex のモデルの目安:
@@ -49,8 +49,32 @@ Codex のモデルの目安:
 | `gpt-6.1-terra` | 画像の理解やブラウザ操作が得意 |
 | `gpt-6-luna` | 速くて安い。簡単な作業 |
 
-Claude の `opus` / `sonnet` / `fable` は**エイリアス**なので、常にその時点の最新版を指します
-（`haiku` も指定できます）。特定の版に固定したいときは `.env` にフル ID を書いてください。
+Claude の `opus` / `sonnet` / `fable` / `haiku` は**エイリアス**なので、CLI を更新すれば自動で最新版を指します。
+特定の版に固定したいときは `.env` にフル ID を書いてください。
+
+### スキル（デザイン系プラグインなど）を使う
+
+`/claude` の **skill** で、Claude Code に入れてあるスキルを選べます（Claude のみ）。
+
+```
+/claude project:my-app skill:design-taste-frontend prompt:カフェのLPを作って。スクショを _send に置いて
+```
+
+選択肢には、次のうち **PC に入っているものだけ**が自動で出ます。
+
+| スキル | 用途 |
+|---|---|
+| `design-taste-frontend` | サイト・LP を作り込む（完了時にブラウザで品質チェック） |
+| `frontend-design:frontend-design` | 配色・タイポ・レイアウトの方向づけ |
+| `figma:figma-design-to-code` | Figma のデザインをコードにする |
+| `figma:figma-generate-design` | Figma にデザインを起こす |
+| `figma:figma-implement-motion` | Figma のモーションを実装する |
+| `dataviz` | グラフ・ダッシュボード |
+
+- 好きなスキルを出したいときは `.env` の `CLAUDE_SKILLS` にカンマ区切りで書きます（25件まで）
+- スレッドの途中では `/set skill:… prompt:…` でその1回だけ使えます
+- 選択肢に無いスキルも、プロンプトの先頭に `/スキル名` と書けば使えます
+- Figma 系は Figma との連携（MCP）の認証が必要です。PC で `claude` を起動して `/mcp` から認証してください
 
 > [!NOTE]
 > **使えるモデルは契約プランや CLI のバージョンによって変わります。**
@@ -316,6 +340,7 @@ src/
   attachments.js  添付の受け取り（data/uploads）と _send からの送り出し
   format.js       メッセージ分割・進捗表示
   exec.js         /exec のコマンド実行と結果の整形
+  skills.js       スキルの検出と、プロンプトへの付け方
   agents/         claude / codex それぞれの起動引数と出力の読み方
 scripts/          自動起動・停止・お試し実行・モデルの確認
 tests/            node:test のテスト

@@ -34,6 +34,7 @@ test('工数の指定は --effort、未指定なら付けない', () => {
 
 test('選べるモデルと工数を公開している', () => {
   assert.ok(claude.models.includes('opus'));
+  assert.ok(claude.models.includes('haiku'));
   assert.deepEqual(claude.efforts, ['low', 'medium', 'high', 'xhigh', 'max']);
 });
 

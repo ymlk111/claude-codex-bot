@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { AGENTS } from './agents/index.js';
+import { DEFAULT_SKILLS, findInstalledSkills } from './skills.js';
 
 export class ConfigError extends Error {}
 
@@ -16,7 +17,7 @@ const splitList = (value) => (value ?? '').split(',').map((s) => s.trim()).filte
  * claude / codex の実行ファイルの場所・既定のモデル・工数・選べるモデルを決める。
  * @returns {{ claude: object, codex: object | null, errors: string[] }}
  */
-export function resolveAgentSettings({ env = process.env, homeDir = os.homedir(), exists = fs.existsSync } = {}) {
+export function resolveAgentSettings({ env = process.env, homeDir = os.homedir(), exists = fs.existsSync, readdir } = {}) {
   const firstExisting = (candidates) => candidates.find((p) => p && exists(p)) ?? null;
   const claudePath =
     env.CLAUDE_PATH?.trim() || firstExisting([path.join(homeDir, '.local', 'bin', 'claude.exe')]) || 'claude';
@@ -39,12 +40,21 @@ export function resolveAgentSettings({ env = process.env, homeDir = os.homedir()
     return list.length ? list : agent.models;
   };
 
+  /** コマンドの skill に出すスキル。.env で指定がなければ、既定の候補のうち PC に入っているものだけ */
+  const skillsOf = () => {
+    const list = splitList(env.CLAUDE_SKILLS);
+    if (list.length) return list;
+    const installed = findInstalledSkills({ homeDir, exists, ...(readdir ? { readdir } : {}) });
+    return DEFAULT_SKILLS.filter((s) => installed.has(s));
+  };
+
   return {
     claude: {
       path: claudePath,
       model: env.CLAUDE_MODEL?.trim() || null,
       effort: effortOf('CLAUDE_EFFORT', AGENTS.claude),
       models: modelsOf('CLAUDE_MODELS', AGENTS.claude),
+      skills: skillsOf(),
       oauthToken: env.CLAUDE_CODE_OAUTH_TOKEN?.trim() || null,
     },
     codex: codexPath

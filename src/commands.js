@@ -51,10 +51,14 @@ export function parseSetOptions({ model, effort }, agent) {
 
 /**
  * @param {string[]} projectNames
- * @param {Record<string, { models?: string[] }>} [agentSettings] モデルの選択肢（省略時は各エージェントの既定）
+ * @param {Record<string, { models?: string[], skills?: string[] }>} [agentSettings] モデル・スキルの選択肢（省略時は各エージェントの既定）
  */
 export function buildCommands(projectNames, agentSettings = {}) {
   const projects = toChoices(projectNames);
+  // スキル（プラグインのスラッシュコマンド）は Claude だけ
+  const skills = toChoices(agentSettings.claude?.skills ?? []);
+  const skillOption = (o) =>
+    o.setName('skill').setDescription('使うスキル（デザイン系プラグインなど。Claude のみ）').addChoices(...skills);
 
   const agentCommand = (name, label) => {
     const agent = AGENTS[name];
@@ -83,6 +87,7 @@ export function buildCommands(projectNames, agentSettings = {}) {
     command.addAttachmentOption((o) =>
       o.setName('file').setDescription('渡したいファイル（複数渡すときはスレッドに返信して添付してください）'),
     );
+    if (name === 'claude' && skills.length) command.addStringOption(skillOption);
     return command;
   };
 
@@ -96,6 +101,7 @@ export function buildCommands(projectNames, agentSettings = {}) {
     .addStringOption((o) =>
       o.setName('prompt').setDescription('変えたあとすぐ指示したい場合はここに書きます').setMaxLength(6000),
     );
+  if (skills.length) setCommand.addStringOption(skillOption);
 
   // エージェントを介さず、PC でコマンドをそのまま実行する
   const execCommand = new SlashCommandBuilder()

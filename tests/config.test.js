@@ -87,6 +87,14 @@ test('コマンドで選ばれたモデル・工数が既定より優先され�
   assert.deepEqual(withRunOptions(base), base);
 });
 
+test('CLAUDE_SKILLS でスキルの選択肢を指定できる', () => {
+  assert.deepEqual(setup({ env: { CLAUDE_SKILLS: 'design-taste-frontend, figma:figma-use' } }).agents.claude.skills, [
+    'design-taste-frontend',
+    'figma:figma-use',
+  ]);
+  assert.deepEqual(setup().agents.claude.skills, [], 'PC に入っていなければ既定の候補も出さない');
+});
+
 test('使えない工数を指定したらエラー', () => {
   assert.throws(() => setup({ env: { CLAUDE_EFFORT: 'turbo' } }), /CLAUDE_EFFORT/);
 });

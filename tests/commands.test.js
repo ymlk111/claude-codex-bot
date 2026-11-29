@@ -84,6 +84,21 @@ test('parseSetOptions: そのエージェントで使えない値はエラーに
   assert.match(parseSetOptions({ effort: 'xhigh' }, agent).error, /xhigh/);
 });
 
+test('スキルを渡すと /claude と /set に skill が出る（Codex には出ない）', () => {
+  const skills = ['design-taste-frontend', 'frontend-design:frontend-design'];
+  const [claude, codex, set] = buildCommands(['my-app'], { claude: { models: ['opus'], skills }, codex: { models: [] } });
+  assert.deepEqual(claude.options.find((o) => o.name === 'skill').choices.map((c) => c.value), skills);
+  assert.equal(claude.options.find((o) => o.name === 'skill').required, false);
+  assert.equal(codex.options.find((o) => o.name === 'skill'), undefined, 'Codex には付けない');
+  assert.deepEqual(set.options.map((o) => o.name), ['model', 'effort', 'prompt', 'skill']);
+});
+
+test('スキルが無ければ skill は出さない', () => {
+  const [claude, , set] = buildCommands(['my-app'], { claude: { models: ['opus'], skills: [] } });
+  assert.equal(claude.options.find((o) => o.name === 'skill'), undefined);
+  assert.equal(set.options.find((o) => o.name === 'skill'), undefined);
+});
+
 test('/set の選択肢も 25 件まで', () => {
   const models = Array.from({ length: 30 }, (_, i) => `m${i}`);
   const set = buildCommands(['my-app'], { claude: { models }, codex: { models } })[2];

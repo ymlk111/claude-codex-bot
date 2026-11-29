@@ -15,6 +15,7 @@ import { withRunOptions } from './config.js';
 import { EXEC_TIMEOUT_MS, formatResult, runCommand } from './exec.js';
 import { renderProgress, splitMessage, threadName, truncate, oneLine } from './format.js';
 import { runAgent as defaultRunAgent } from './runner.js';
+import { withSkill } from './skills.js';
 
 const PROGRESS_INTERVAL_MS = 5000;
 const ATTACH_THRESHOLD = 6000;
@@ -201,7 +202,12 @@ export function createBot({ config, sessions, runAgent = defaultRunAgent, log = 
     const model = interaction.options.getString('model');
     const effort = interaction.options.getString('effort');
     const file = interaction.options.getAttachment('file');
+    const skill = interaction.options.getString('skill');
 
+    if (skill && !(config.agents.claude.skills ?? []).includes(skill)) {
+      await interaction.reply(ephemeral(`スキル \`${skill}\` は選択肢にありません。`));
+      return;
+    }
     if (!config.projects[projectName]) {
       await interaction.reply(ephemeral(`プロジェクト \`${projectName}\` は登録されていません。`));
       return;
@@ -214,7 +220,9 @@ export function createBot({ config, sessions, runAgent = defaultRunAgent, log = 
       return;
     }
 
-    const chosen = [describeOptions({ model, effort }), file ? `📎 ${file.name}` : ''].filter(Boolean).join(' · ');
+    const chosen = [skill ? `🧩 ${skill}` : '', describeOptions({ model, effort }), file ? `📎 ${file.name}` : '']
+      .filter(Boolean)
+      .join(' · ');
     const header = `**${agent.label}** · \`${projectName}\`${chosen ? ` · ${chosen}` : ''}`;
     await interaction.reply({ content: `${header}\n>>> ${truncate(prompt, 1800)}` });
     const starter = await interaction.fetchReply();
@@ -231,7 +239,8 @@ export function createBot({ config, sessions, runAgent = defaultRunAgent, log = 
       effort,
     });
     void (async () => {
-      const withFiles = await receiveFiles(thread.id, prompt, file ? [file] : [], (t) => thread.send(t));
+      // スキルはプロンプトの先頭に `/スキル名` として付ける（添付の案内は末尾に付く）
+      const withFiles = await receiveFiles(thread.id, withSkill(prompt, skill), file ? [file] : [], (t) => thread.send(t));
       await execute(thread, { agentName, projectName, prompt: withFiles, resumeId: null, model, effort });
     })();
   }
@@ -259,7 +268,16 @@ export function createBot({ config, sessions, runAgent = defaultRunAgent, log = 
     const model = interaction.options.getString('model');
     const effort = interaction.options.getString('effort');
     const prompt = interaction.options.getString('prompt')?.trim();
+    const skill = interaction.options.getString('skill');
 
+    if (skill && !prompt) {
+      await interaction.reply(ephemeral('skill は prompt と一緒に指定してください（その1回だけ使います）。'));
+      return;
+    }
+    if (skill && record.agent !== 'claude') {
+      await interaction.reply(ephemeral('スキルは Claude のスレッドでだけ使えます。'));
+      return;
+    }
     if (!model && !effort && !prompt) {
       await interaction.reply(ephemeral(`このスレッドの設定\n${settingsText(record)}`));
       return;
@@ -290,12 +308,12 @@ export function createBot({ config, sessions, runAgent = defaultRunAgent, log = 
       await interaction.reply(ephemeral(`プロジェクト \`${next.project}\` が projects.json から消えているため続けられません。`));
       return;
     }
-    const chosen = describeOptions(next);
+    const chosen = [skill ? `🧩 ${skill}` : '', describeOptions(next)].filter(Boolean).join(' · ');
     await interaction.reply(`⚙ ${chosen || '既定'}\n>>> ${truncate(prompt, 1800)}`);
     void execute(channel, {
       agentName: next.agent,
       projectName: next.project,
-      prompt,
+      prompt: withSkill(prompt, skill),
       resumeId: next.sessionId ?? null,
       model: next.model ?? null,
       effort: next.effort ?? null,
