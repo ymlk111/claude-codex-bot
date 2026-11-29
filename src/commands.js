@@ -97,10 +97,22 @@ export function buildCommands(projectNames, agentSettings = {}) {
       o.setName('prompt').setDescription('変えたあとすぐ指示したい場合はここに書きます').setMaxLength(6000),
     );
 
+  // エージェントを介さず、PC でコマンドをそのまま実行する
+  const execCommand = new SlashCommandBuilder()
+    .setName('exec')
+    .setDescription('PC でコマンドを1回実行します（PowerShell。エージェントは通しません）')
+    .addStringOption((o) =>
+      o.setName('command').setDescription('実行するコマンド').setRequired(true).setMaxLength(1500),
+    )
+    .addStringOption((o) =>
+      o.setName('project').setDescription('実行する場所（省略すると Bot のフォルダ）').addChoices(...projects),
+    );
+
   return [
     agentCommand('claude', 'Claude Code'),
     agentCommand('codex', 'Codex'),
     setCommand,
+    execCommand,
     new SlashCommandBuilder().setName('stop').setDescription('このスレッドで実行中の作業を中断します'),
     new SlashCommandBuilder().setName('projects').setDescription('登録されているプロジェクトの一覧を表示します'),
   ].map((c) => c.toJSON());

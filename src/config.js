@@ -135,6 +135,7 @@ export function loadConfig({ rootDir, env = process.env, homeDir = os.homedir(),
     projects,
     agents,
     warnings,
+    rootDir,
     dataDir: path.join(rootDir, 'data'),
     lockPort: Number(env.BOT_LOCK_PORT) || 47831,
   };

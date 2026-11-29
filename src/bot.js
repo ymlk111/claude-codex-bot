@@ -12,6 +12,7 @@ import { AGENTS } from './agents/index.js';
 import { collectOutgoing, markSent, saveAttachments, withAttachmentNote } from './attachments.js';
 import { buildCommands, parseSetOptions } from './commands.js';
 import { withRunOptions } from './config.js';
+import { EXEC_TIMEOUT_MS, formatResult, runCommand } from './exec.js';
 import { renderProgress, splitMessage, threadName, truncate, oneLine } from './format.js';
 import { runAgent as defaultRunAgent } from './runner.js';
 
@@ -75,6 +76,9 @@ export function createBot({ config, sessions, runAgent = defaultRunAgent, log = 
           break;
         case 'set':
           await setFromCommand(interaction);
+          break;
+        case 'exec':
+          await execFromCommand(interaction);
           break;
         case 'stop':
           await stopFromCommand(interaction);
@@ -296,6 +300,35 @@ export function createBot({ config, sessions, runAgent = defaultRunAgent, log = 
       model: next.model ?? null,
       effort: next.effort ?? null,
     });
+  }
+
+  /** エージェントを介さず、PC でコマンドを1回実行する */
+  async function execFromCommand(interaction) {
+    const command = interaction.options.getString('command', true).trim();
+    const projectName = interaction.options.getString('project');
+    if (projectName && !config.projects[projectName]) {
+      await interaction.reply(ephemeral(`プロジェクト \`${projectName}\` は登録されていません。`));
+      return;
+    }
+    const cwd = projectName ? config.projects[projectName] : config.rootDir;
+
+    // 実行に時間がかかるので、先に「考え中」を返しておく（3秒で切れるため）
+    await interaction.deferReply();
+    log.info(`[exec] ${interaction.user.tag} cwd=${cwd} :: ${oneLine(command, 200)}`);
+    const result = await runCommand(command, { cwd, timeoutMs: EXEC_TIMEOUT_MS });
+    log.info(`[exec] 終了コード ${result.code ?? '-'}（${Math.round(result.durationMs / 1000)}秒）`);
+
+    const text = formatResult(command, result, { timeoutMs: EXEC_TIMEOUT_MS, label: projectName ?? '' });
+    if (text.length > ATTACH_THRESHOLD) {
+      await interaction.editReply({
+        content: `${splitMessage(text)[0]}\n\n📎 全文は添付ファイルを見てください`,
+        files: [new AttachmentBuilder(Buffer.from(text, 'utf8'), { name: 'exec.txt' })],
+      });
+      return;
+    }
+    const [first, ...rest] = splitMessage(text);
+    await interaction.editReply(first);
+    for (const chunk of rest) await interaction.followUp(chunk);
   }
 
   async function stopFromCommand(interaction) {

@@ -2,9 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildCommands, parseSetOptions, RESET_VALUE } from '../src/commands.js';
 
-test('5つのコマンドを定義し、プロジェクトを選択肢にする', () => {
+test('6つのコマンドを定義し、プロジェクトを選択肢にする', () => {
   const cmds = buildCommands(['my-app', '勤務表ツール']);
-  assert.deepEqual(cmds.map((c) => c.name), ['claude', 'codex', 'set', 'stop', 'projects']);
+  assert.deepEqual(cmds.map((c) => c.name), ['claude', 'codex', 'set', 'exec', 'stop', 'projects']);
+  const exec = cmds[3];
+  assert.equal(exec.options.find((o) => o.name === 'command').required, true);
+  assert.deepEqual(exec.options.find((o) => o.name === 'project').choices.map((c) => c.value), ['my-app', '勤務表ツール']);
   const claude = cmds[0];
   const project = claude.options.find((o) => o.name === 'project');
   assert.equal(project.required, true);

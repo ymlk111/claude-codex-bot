@@ -17,7 +17,8 @@
   "scripts": {
     "start": "node --env-file=.env src/index.js",
     "test": "node --test \"tests/**/*.test.js\"",
-    "try": "node --env-file-if-exists=.env scripts/try-agent.js"
+    "try": "node --env-file-if-exists=.env scripts/try-agent.js",
+    "models": "node --env-file-if-exists=.env scripts/check-models.js"
   },
   "engines": {
     "node": ">=22"

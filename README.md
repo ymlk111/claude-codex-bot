@@ -23,6 +23,7 @@ Discord から、自宅やオフィスの PC で動く **Claude Code** と **Cod
 | `/codex project:<プロジェクト> prompt:<指示>` | Codex に依頼 |
 | **スレッド内で返信** | 同じ会話の続きとして指示（前の内容を覚えています。改行も使えます） |
 | `/set` | スレッドの途中でモデル・工数を変える |
+| `/exec command:<コマンド>` | **PC でコマンドを1回実行**（エージェントを通しません） |
 | `/stop` | スレッドで実行中の作業を中断 |
 | `/projects` | 登録プロジェクトの一覧 |
 
@@ -54,7 +55,30 @@ Claude の `opus` / `sonnet` / `fable` は**エイリアス**なので、常に�
 > [!NOTE]
 > **使えるモデルは契約プランや CLI のバージョンによって変わります。**
 > 上の一覧は既定値です。`.env` の `CLAUDE_MODELS` / `CODEX_MODELS` に好きなモデル名をカンマ区切りで書けば差し替えられます。
-> **CLI が古いと新しいモデルを呼べません**（`model_not_found` になります）。まず各 CLI を更新してください。
+> **CLI が古いと新しいモデルを呼べません**。まず各 CLI を更新してください。
+
+### 使えるモデルを調べる
+
+一部のプランや新しいモデルは、人によって使えたり使えなかったりします。実際に1回ずつ動かして確かめられます。
+
+```powershell
+npm run models                                    # 既定の候補をまとめて確認
+npm run models -- claude                          # claude だけ
+npm run models -- claude opus,claude-opus-5-5     # 試したいモデルを指定
+```
+
+```
+■ Claude（3 件を確認します）
+  ✓ opus
+  ✓ sonnet
+  ✗ claude-opus-5-5   Claude Code 2.1.222 does not support this model; version 2.1.280 or newer...
+
+  .env に書くなら:
+  CLAUDE_MODELS=opus,sonnet
+```
+
+**使えたものだけを `.env` に書けば、コマンドの選択肢もそれだけになります。**
+`/exec command:npm run models` と打てば、**Discord からそのまま確認**できます。
 
 ### 会話の途中で変える
 
@@ -89,6 +113,21 @@ Claude の `opus` / `sonnet` / `fable` は**エイリアス**なので、常に�
 - 送信できたものは `_send/_sent/` に移動します（**消えません**）。送れなかったものは `_send` に残ります
 
 上限はどちらも **1ファイル 10MB・一度に 10 件**です。
+
+### コマンドを直接実行する
+
+エージェントに頼まず、PC でコマンドをそのまま実行できます。更新作業や状態確認に向いています。
+
+```
+/exec command:npm run models
+/exec command:claude update
+/exec command:git log --oneline -5  project:my-app
+```
+
+- `project` を選ぶとそのフォルダで、省略すると Bot のフォルダで実行します
+- **5分**を超えると中断します
+- 出力は UTF-8 で受け取るので、**日本語も文字化けしません**
+- Bot のトークンなどの設定値は渡りません（`src/env.js` で除外）
 
 ---
 
@@ -227,6 +266,7 @@ powershell -ExecutionPolicy Bypass -File scripts\install-startup.ps1 -StartNow
 
 - Claude / Codex は**確認なしでファイル編集やコマンド実行を行います**
   （取り返しのつかない操作（大量削除、`git push --force` など）は実行せず確認を求めるよう、エージェントには指示しています）
+- **`/exec` は打ったコマンドをそのまま実行します**（エージェントの判断を挟みません）。`ALLOWED_USER_IDS` の管理はより重要になります
 - Bot を使えるのは `ALLOWED_USER_IDS` に書いた人だけです。ほかの人のコマンドは拒否し、スレッドへの返信は無視します
 - **Discord アカウントを乗っ取られると、その PC で何でも実行されてしまいます。二段階認証は必ずオンにしてください**
 - Bot トークンが漏れたら、すぐ Developer Portal で **Reset Token** してください
@@ -275,8 +315,9 @@ src/
   sessions.js     スレッドとセッション ID の対応を data/sessions.json に保存
   attachments.js  添付の受け取り（data/uploads）と _send からの送り出し
   format.js       メッセージ分割・進捗表示
+  exec.js         /exec のコマンド実行と結果の整形
   agents/         claude / codex それぞれの起動引数と出力の読み方
-scripts/          自動起動・停止・お試し実行
+scripts/          自動起動・停止・お試し実行・モデルの確認
 tests/            node:test のテスト
 ```
 
