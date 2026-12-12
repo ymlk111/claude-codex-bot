@@ -130,3 +130,50 @@ test('markSent: 同じ名前を続けて送っても上書きしない', async (
   const sent = await fs.readdir(path.join(send, '_sent'));
   assert.deepEqual(sent.sort(), ['a-1.txt', 'a.txt']);
 });
+
+test('collectOutgoing: リンクが使えるなら、添付の上限を超えたものは large に分ける', async () => {
+  const cwd = await tmpDir();
+  const send = path.join(cwd, '_send');
+  await fs.mkdir(send, { recursive: true });
+  await fs.writeFile(path.join(send, 'a-small.txt'), 'x');
+  await fs.writeFile(path.join(send, 'b-movie.mp4'), 'x'.repeat(50));
+  await fs.writeFile(path.join(send, 'c-huge.mp4'), 'x'.repeat(500));
+
+  const { files, large, skipped } = await collectOutgoing(cwd, { maxBytes: 10, linkMaxBytes: 100 });
+  assert.deepEqual(files.map((f) => f.name), ['a-small.txt']);
+  assert.deepEqual(large.map((f) => f.name), ['b-movie.mp4']);
+  assert.deepEqual(skipped.map((f) => f.name), ['c-huge.mp4']);
+  assert.match(skipped[0].reason, /リンク/);
+});
+
+test('collectOutgoing: リンクが使えなければ、超えたものは理由つきで外す', async () => {
+  const cwd = await tmpDir();
+  const send = path.join(cwd, '_send');
+  await fs.mkdir(send, { recursive: true });
+  await fs.writeFile(path.join(send, 'movie.mp4'), 'x'.repeat(50));
+  const { large, skipped } = await collectOutgoing(cwd, { maxBytes: 10 });
+  assert.deepEqual(large, []);
+  assert.match(skipped[0].reason, /未設定/);
+});
+
+test('collectOutgoing: 件数の上限は添付とリンクを合わせて数える', async () => {
+  const cwd = await tmpDir();
+  const send = path.join(cwd, '_send');
+  await fs.mkdir(send, { recursive: true });
+  for (const n of ['1', '2', '3']) await fs.writeFile(path.join(send, `${n}.bin`), n === '2' ? 'x'.repeat(50) : 'x');
+  const { files, large, skipped } = await collectOutgoing(cwd, { maxBytes: 10, linkMaxBytes: 100, maxFiles: 2 });
+  assert.equal(files.length + large.length, 2);
+  assert.deepEqual(skipped.map((s) => s.name), ['3.bin']);
+});
+
+test('markSent: 移した先（PC に残る場所）を返す', async () => {
+  const cwd = await tmpDir();
+  const send = path.join(cwd, '_send');
+  await fs.mkdir(send, { recursive: true });
+  await fs.writeFile(path.join(send, 'a.txt'), '1');
+  await markSent((await collectOutgoing(cwd)).files);
+  await fs.writeFile(path.join(send, 'a.txt'), '2');
+  const moved = await markSent((await collectOutgoing(cwd)).files);
+  assert.deepEqual(moved.map((m) => m.savedPath), [path.join(send, '_sent', 'a-1.txt')]);
+  assert.equal(await fs.readFile(moved[0].savedPath, 'utf8'), '2');
+});

@@ -2,9 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildCommands, parseSetOptions, RESET_VALUE } from '../src/commands.js';
 
-test('6つのコマンドを定義し、プロジェクトを選択肢にする', () => {
+test('9つのコマンドを定義し、プロジェクトを選択肢にする', () => {
   const cmds = buildCommands(['my-app', '勤務表ツール']);
-  assert.deepEqual(cmds.map((c) => c.name), ['claude', 'codex', 'set', 'exec', 'stop', 'projects']);
+  assert.deepEqual(cmds.map((c) => c.name), ['claude', 'codex', 'set', 'exec', 'stop', 'projects', 'new', 'sessions', 'upload']);
   const exec = cmds[3];
   assert.equal(exec.options.find((o) => o.name === 'command').required, true);
   assert.deepEqual(exec.options.find((o) => o.name === 'project').choices.map((c) => c.value), ['my-app', '勤務表ツール']);
@@ -87,7 +87,7 @@ test('parseSetOptions: そのエージェントで使えない値はエラーに
 test('スキルを渡すと /claude に skill が付き、スレッド用の /skill が増える', () => {
   const skills = ['design-taste-frontend', 'frontend-design:frontend-design'];
   const cmds = buildCommands(['my-app'], { claude: { models: ['opus'], skills }, codex: { models: [] } });
-  assert.deepEqual(cmds.map((c) => c.name), ['claude', 'codex', 'set', 'skill', 'exec', 'stop', 'projects']);
+  assert.deepEqual(cmds.map((c) => c.name), ['claude', 'codex', 'set', 'skill', 'exec', 'stop', 'projects', 'new', 'sessions', 'upload']);
 
   const [claude, codex, set, skill] = cmds;
   assert.deepEqual(claude.options.find((o) => o.name === 'skill').choices.map((c) => c.value), skills);
@@ -118,4 +118,24 @@ test('モデル候補も 25 件まで', () => {
   const models = Array.from({ length: 30 }, (_, i) => `m${i}`);
   const model = buildCommands(['my-app'], { claude: { models } })[0].options.find((o) => o.name === 'model');
   assert.equal(model.choices.length, 25);
+});
+
+test('/new は名前だけ必須。エージェント・最初の指示・git は任意', () => {
+  const newCmd = buildCommands(['my-app']).find((c) => c.name === 'new');
+  assert.deepEqual(newCmd.options.map((o) => o.name), ['name', 'prompt', 'agent', 'git']);
+  const byName = Object.fromEntries(newCmd.options.map((o) => [o.name, o]));
+  assert.equal(byName.name.required, true);
+  assert.equal(byName.name.max_length, 100);
+  assert.equal(byName.prompt.required, false);
+  assert.deepEqual(byName.agent.choices.map((c) => c.value), ['claude', 'codex']);
+  assert.equal(byName.agent.required, false);
+  assert.equal(byName.git.required, false);
+  assert.equal(byName.git.type, 5, 'git は真偽値（Boolean = 5）');
+});
+
+test('/sessions はプロジェクトを任意で選べる', () => {
+  const sessions = buildCommands(['my-app', 'other']).find((c) => c.name === 'sessions');
+  const project = sessions.options.find((o) => o.name === 'project');
+  assert.equal(project.required, false);
+  assert.deepEqual(project.choices.map((c) => c.value), ['my-app', 'other']);
 });

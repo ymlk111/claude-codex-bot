@@ -8,7 +8,7 @@ import { DEFAULT_SKILLS, findInstalledSkills } from './skills.js';
 export class ConfigError extends Error {}
 
 const SNOWFLAKE = /^\d{15,25}$/;
-const MAX_PROJECTS = 25; // スラッシュコマンドの選択肢の上限
+export const MAX_PROJECTS = 25; // スラッシュコマンドの選択肢の上限
 
 /** 「a, b, c」形式の環境変数を配列にする */
 const splitList = (value) => (value ?? '').split(',').map((s) => s.trim()).filter(Boolean);
@@ -131,6 +131,10 @@ export function loadConfig({ rootDir, env = process.env, homeDir = os.homedir(),
     errors.push('projects.json に使えるプロジェクトが 1 つもありません');
   }
 
+  // `/new` がフォルダを作る場所。未指定なら Bot のフォルダと同じ階層（例: C:\claude-codex-bot → C:\）
+  const projectsRoot = path.resolve(env.PROJECTS_ROOT?.trim() || path.dirname(path.resolve(rootDir)));
+  if (!exists(projectsRoot)) warnings.push(`PROJECTS_ROOT のフォルダが見つかりません（/new は使えません）: ${projectsRoot}`);
+
   const { errors: agentErrors, ...agents } = resolveAgentSettings({ env, homeDir, exists });
   errors.push(...agentErrors);
   if (!agents.codex) errors.push('codex が見つかりません。CODEX_PATH に codex.js（または codex.exe）のパスを設定してください');
@@ -143,6 +147,8 @@ export function loadConfig({ rootDir, env = process.env, homeDir = os.homedir(),
     allowedUserIds: new Set(allowed),
     timeoutMinutes,
     projects,
+    projectsFile,
+    projectsRoot,
     agents,
     warnings,
     rootDir,

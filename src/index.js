@@ -6,6 +6,7 @@ import { ConfigError, loadConfig } from './config.js';
 import { SessionStore } from './sessions.js';
 import { createBot } from './bot.js';
 import { acquireLock } from './lock.js';
+import { createLinkClient, loadLinkSettings } from './sendLink.js';
 
 // 終了コード: 0 = 正常終了 / 2 = 設定エラー / 3 = 既に起動中（いずれも自動再起動しない）
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -36,7 +37,12 @@ fs.writeFileSync(pidFile, String(process.pid));
 const sessions = new SessionStore(path.join(config.dataDir, 'sessions.json'));
 await sessions.load();
 
-const bot = createBot({ config, sessions });
+// 大きいファイルのリンク（data/send-link.json があるときだけ。作り方は scripts/setup-send-link.js）
+const linkSettings = loadLinkSettings(config.dataDir);
+const links = linkSettings ? createLinkClient({ base: linkSettings.url, secret: linkSettings.secret }) : null;
+console.info(links ? `大きいファイルはリンクで送ります: ${new URL(linkSettings.url).host}` : '大きいファイルのリンクは未設定です（10MB を超えるものは送れません）');
+
+const bot = createBot({ config, sessions, links });
 
 let shuttingDown = false;
 /**

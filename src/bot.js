@@ -9,11 +9,15 @@ import {
 } from 'discord.js';
 import path from 'node:path';
 import { AGENTS } from './agents/index.js';
-import { collectOutgoing, markSent, saveAttachments, withAttachmentNote } from './attachments.js';
+import { collectOutgoing, markSent, recordSent, saveAttachments, withAttachmentNote } from './attachments.js';
+import { LINK_MAX_BYTES } from './sendLink.js';
+import { createInboxWatcher } from './inbox.js';
+import { createDashboards, renderSessions, sessionsEmbed, statusFromResult, titleFromThreadName } from './dashboard.js';
 import { buildCommands, parseSetOptions } from './commands.js';
 import { withRunOptions } from './config.js';
 import { EXEC_TIMEOUT_MS, formatResult, runCommand } from './exec.js';
 import { renderProgress, splitMessage, threadName, truncate, oneLine } from './format.js';
+import { createProject, ProjectError } from './newProject.js';
 import { runAgent as defaultRunAgent } from './runner.js';
 import { withSkill } from './skills.js';
 
@@ -38,8 +42,43 @@ function looksLikeAuthError(text) {
  * @param {import('./sessions.js').SessionStore} p.sessions
  * @param {typeof defaultRunAgent} [p.runAgent]
  * @param {Pick<Console, 'info' | 'warn' | 'error'>} [p.log]
+ * @param {ReturnType<import('./sendLink.js').createLinkClient> | null} [p.links] 大きいファイルをリンクにする（未設定なら null）
  */
-export function createBot({ config, sessions, runAgent = defaultRunAgent, log = console }) {
+export function createBot({ config, sessions, runAgent = defaultRunAgent, log = console, links = null, inboxOptions = {} }) {
+  const sentLogFile = path.join(config.dataDir, 'sent-files.jsonl');
+  const receivedLogFile = path.join(config.dataDir, 'received-files.jsonl');
+
+  /** 利用者 → PC の受け取り箱（/upload）。届いたら PC に保存し、チャンネルに知らせる */
+  const inbox = links
+    ? createInboxWatcher({
+        links,
+        stateFile: path.join(config.dataDir, 'inbox.json'),
+        log,
+        ...inboxOptions,
+        onReceived: async (watch, file) => {
+          await recordSent(receivedLogFile, [
+            { at: new Date().toISOString(), channelId: watch.channelId, name: file.name, size: file.size, path: file.path, via: 'upload-link' },
+          ]).catch((err) => log.warn(`受け取りの記録に失敗: ${err.message}`));
+          // Bot のスレッドなら、次の指示のときにエージェントへ場所を伝える
+          const record = sessions.get(watch.channelId);
+          if (record) await sessions.set(watch.channelId, { pendingFiles: [...(record.pendingFiles ?? []), file] });
+          const size = `${(file.size / 1024 / 1024).toFixed(1)}MB`;
+          const note = record ? '\n次の指示のときに、エージェントへこの場所を伝えます。' : '';
+          await notify(watch.channelId, `📥 受け取りました: \`${file.name}\`（${size}）\nPC: \`${file.path}\`${note}`);
+        },
+        onFailed: (watch, name, reason) =>
+          notify(watch.channelId, `⚠️ \`${name}\` を PC に取り出せませんでした（Cloudflare 側は 1 時間で消えます）: ${truncate(reason, 300)}`),
+      })
+    : null;
+
+  async function notify(channelId, content) {
+    try {
+      const channel = await client.channels.fetch(channelId);
+      await channel.send(content);
+    } catch (err) {
+      log.warn(`チャンネル ${channelId} に投稿できませんでした: ${err.message}`);
+    }
+  }
   const client = new Client({
     intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent],
     // エージェントの出力に @everyone などが含まれても通知を飛ばさない
@@ -50,17 +89,80 @@ export function createBot({ config, sessions, runAgent = defaultRunAgent, log = 
   const running = new Map();
   const isAllowed = (userId) => config.allowedUserIds.has(userId);
 
+  /** チャンネルごとのセッション一覧（スレッドの状態が変わるたびに書き換える） */
+  const dashboards = createDashboards({
+    client,
+    sessions: { get data() { return sessions.data ?? {}; } },
+    guildId: config.guildId,
+    storeFile: path.join(config.dataDir, 'dashboards.json'),
+    log,
+  });
+
+  /** スレッドの状態を記録して、一覧を書き換える */
+  async function markStatus(thread, status) {
+    const channelId = thread.parentId ?? sessions.get(thread.id)?.channelId ?? null;
+    await sessions.set(thread.id, { status, lastActivityAt: new Date().toISOString(), ...(channelId ? { channelId } : {}) });
+    dashboards.refresh(channelId);
+  }
+
+  /**
+   * 一覧に必要な項目（親チャンネル・タイトル）が無い、前からあるスレッドを埋める。
+   * スレッドが消されていたら一覧から外す。
+   * @returns {Promise<Set<string>>} 一覧を置くチャンネル
+   */
+  async function backfillSessions() {
+    const channels = new Set();
+    for (const [id, r] of Object.entries(sessions.data ?? {})) {
+      if (r.missing) continue;
+      if (r.channelId && r.title) {
+        channels.add(r.channelId);
+        continue;
+      }
+      try {
+        const thread = await client.channels.fetch(id);
+        await sessions.set(id, {
+          channelId: thread.parentId,
+          title: r.title ?? titleFromThreadName(thread.name),
+          lastActivityAt: r.lastActivityAt ?? r.updatedAt,
+          status: r.status ?? 'done',
+        });
+        channels.add(thread.parentId);
+      } catch (err) {
+        if (err.code === 10003 || /Unknown Channel/i.test(err.message)) await sessions.set(id, { missing: true });
+        else log.warn(`スレッド ${id} を確認できませんでした: ${err.message}`);
+      }
+    }
+    return channels;
+  }
+
   client.once(Events.ClientReady, async (c) => {
     log.info(`ログインしました: ${c.user.tag}`);
     log.info(`招待URL: https://discord.com/oauth2/authorize?client_id=${c.user.id}&scope=bot%20applications.commands&permissions=${INVITE_PERMISSIONS}`);
+    await registerCommands();
+    if (inbox) {
+      const resumed = await inbox.resume();
+      if (resumed) log.info(`受け取り箱 ${resumed} 件の見張りを続けます`);
+    }
+    const channels = await backfillSessions();
+    for (const channelId of channels) await dashboards.refreshNow(channelId);
+    if (channels.size) log.info(`セッション一覧を更新しました（${channels.size} チャンネル）`);
+  });
+
+  /**
+   * スラッシュコマンドを登録し直す（プロジェクトの選択肢を今の一覧に合わせる）。
+   * @returns {Promise<boolean>} 登録できたか
+   */
+  async function registerCommands() {
     try {
-      const guild = await c.guilds.fetch(config.guildId);
+      const guild = await client.guilds.fetch(config.guildId);
       await guild.commands.set(buildCommands(Object.keys(config.projects), config.agents));
       log.info(`スラッシュコマンドを登録しました: ${guild.name}（プロジェクト ${Object.keys(config.projects).length} 件）`);
+      return true;
     } catch (err) {
-      log.error(`サーバー ${config.guildId} にコマンドを登録できませんでした。上の招待URLで Bot をサーバーに追加し、GUILD_ID を確認してください: ${err.message}`);
+      log.error(`サーバー ${config.guildId} にコマンドを登録できませんでした。招待URLで Bot をサーバーに追加し、GUILD_ID を確認してください: ${err.message}`);
+      return false;
     }
-  });
+  }
 
   client.on(Events.InteractionCreate, async (interaction) => {
     if (!interaction.isChatInputCommand()) return;
@@ -90,6 +192,21 @@ export function createBot({ config, sessions, runAgent = defaultRunAgent, log = 
         case 'projects':
           await interaction.reply(ephemeral(listProjects()));
           break;
+        case 'new':
+          await newFromCommand(interaction);
+          break;
+        case 'upload':
+          await uploadFromCommand(interaction);
+          break;
+        case 'sessions': {
+          const project = interaction.options.getString('project');
+          const rendered = renderSessions({ records: Object.entries(sessions.data ?? {}), guildId: config.guildId, project, perProject: 6 });
+          await interaction.reply({
+            embeds: [sessionsEmbed(rendered, { title: project ? `📋 ${project} のセッション` : '📋 セッション一覧' })],
+            flags: MessageFlags.Ephemeral,
+          });
+          break;
+        }
         default:
           await interaction.reply(ephemeral('不明なコマンドです。'));
       }
@@ -164,12 +281,18 @@ export function createBot({ config, sessions, runAgent = defaultRunAgent, log = 
     return withAttachmentNote(prompt || '添付したファイルを確認してください。', saved);
   }
 
-  /** エージェントが `_send` に置いたファイルを Discord へ送る */
-  async function sendFiles(thread, cwd) {
+  /**
+   * エージェントが `_send` に置いたファイルを Discord へ送る。
+   * 添付できない大きさのものは、1 時間だけ有効なリンクにする（links が設定されているとき）。
+   * 送ったものは `_send/_sent` に残し、どこに残したかを data/sent-files.jsonl に記録する。
+   */
+  async function sendFiles(thread, projectName) {
+    const cwd = config.projects[projectName];
     let files = [];
+    let large = [];
     let skipped = [];
     try {
-      ({ files, skipped } = await collectOutgoing(cwd));
+      ({ files, large, skipped } = await collectOutgoing(cwd, { linkMaxBytes: links ? LINK_MAX_BYTES : 0 }));
     } catch (err) {
       log.warn(`[${thread.id}] 送信ファイルの確認に失敗: ${err.message}`);
       return;
@@ -178,17 +301,59 @@ export function createBot({ config, sessions, runAgent = defaultRunAgent, log = 
       const lines = skipped.map((s) => `- ${s.name}: ${s.reason}`).join('\n');
       await thread.send(`⚠️ 送れなかったファイルがあります（\`_send\` に残しています）\n${lines}`).catch(() => {});
     }
-    if (!files.length) return;
+    const record = (moved, extra = {}) =>
+      recordSent(
+        sentLogFile,
+        moved.map((m) => ({ at: new Date().toISOString(), threadId: thread.id, project: projectName, name: m.name, size: m.size, path: m.savedPath, ...extra })),
+      ).catch((err) => log.warn(`[${thread.id}] 送信の記録に失敗: ${err.message}`));
+
+    if (files.length) {
+      try {
+        await thread.send({
+          content: `📎 ファイル ${files.length} 件（PC にも残しています: \`${path.join(cwd, '_send', '_sent')}\`）`,
+          files: files.map((f) => new AttachmentBuilder(f.path, { name: f.name })),
+        });
+        await record(await markSent(files), { via: 'discord' }); // 送れたものだけ _send/_sent へ移す
+        log.info(`[${thread.id}] ファイル ${files.length} 件を送信`);
+      } catch (err) {
+        log.warn(`[${thread.id}] ファイルの送信に失敗: ${err.message}`);
+        await thread.send(`⚠️ ファイルを送れませんでした（\`_send\` に残しています）: ${truncate(err.message, 300)}`).catch(() => {});
+      }
+    }
+    for (const file of large) await sendAsLink(thread, file, record);
+  }
+
+  /** 1 ファイルを Worker へ上げてリンクを投稿する。失敗したら `_send` に残して知らせる */
+  async function sendAsLink(thread, file, record) {
+    const size = `${(file.size / 1024 / 1024).toFixed(1)}MB`;
+    const status = await thread.send(`⏫ \`${file.name}\`（${size}）をアップロード中…`).catch(() => null);
+    const show = (content) => (status ? status.edit(content) : thread.send(content)).catch(() => {});
+    let shown = 0;
     try {
-      await thread.send({
-        content: `📎 ファイル ${files.length} 件`,
-        files: files.map((f) => new AttachmentBuilder(f.path, { name: f.name })),
+      const startedAt = Date.now();
+      const r = await links.upload(file, {
+        onProgress: (sent) => {
+          const pct = Math.floor((sent * 100) / file.size);
+          if (pct < 100 && pct - shown >= 10) {
+            shown = pct;
+            void show(`⏫ \`${file.name}\`（${size}）をアップロード中… ${pct}%`);
+          }
+        },
       });
-      await markSent(files); // 送れたものだけ _send/_sent へ移す
-      log.info(`[${thread.id}] ファイル ${files.length} 件を送信`);
+      const [moved] = await markSent([file]);
+      await record([moved], { via: 'link', expiresAt: new Date(r.expiresAt * 1000).toISOString() });
+      log.info(`[${thread.id}] リンクで送信: ${file.name} ${size} ${Math.round((Date.now() - startedAt) / 1000)}s`);
+      const label = file.name.replace(/[[\]()]/g, '_');
+      await show(
+        [
+          `🔗 [${label}](${r.url})（${size}）`,
+          `<t:${r.expiresAt}:t> まで有効です（1 時間で消えます）`,
+          `PC にも残しています: \`${moved.savedPath}\``,
+        ].join('\n'),
+      );
     } catch (err) {
-      log.warn(`[${thread.id}] ファイルの送信に失敗: ${err.message}`);
-      await thread.send(`⚠️ ファイルを送れませんでした（\`_send\` に残しています）: ${truncate(err.message, 300)}`).catch(() => {});
+      log.warn(`[${thread.id}] リンクにできませんでした: ${file.name}: ${err.message}`);
+      await show(`⚠️ \`${file.name}\`（${size}）をリンクにできませんでした（\`_send\` に残しています）: ${truncate(err.message, 300)}`);
     }
   }
 
@@ -215,8 +380,7 @@ export function createBot({ config, sessions, runAgent = defaultRunAgent, log = 
       await interaction.reply(ephemeral(`プロジェクト \`${projectName}\` は登録されていません。`));
       return;
     }
-    const channel = interaction.channel;
-    if (!channel || channel.isThread() || !('threads' in channel)) {
+    if (!canStartThread(interaction.channel)) {
       await interaction.reply(
         ephemeral('スレッドを作れる通常のテキストチャンネルで実行してください（スレッド内では返信するだけで続きを指示できます）。'),
       );
@@ -229,23 +393,100 @@ export function createBot({ config, sessions, runAgent = defaultRunAgent, log = 
     const header = `**${agent.label}** · \`${projectName}\`${chosen ? ` · ${chosen}` : ''}`;
     await interaction.reply({ content: `${header}\n>>> ${truncate(prompt, 1800)}` });
     const starter = await interaction.fetchReply();
+    await openThread(starter, { agentName, projectName, prompt, ownerId: interaction.user.id, model, effort, skill, file });
+  }
+
+  /** スレッドを作れる通常のテキストチャンネルか */
+  const canStartThread = (channel) => Boolean(channel) && !channel.isThread() && 'threads' in channel;
+
+  /** 投稿したメッセージからスレッドを作り、エージェントに最初の指示を渡す */
+  async function openThread(starter, { agentName, projectName, prompt, ownerId, model = null, effort = null, skill = null, file = null }) {
     const thread = await starter.startThread({
-      name: threadName(agent.label, projectName, prompt),
-      autoArchiveDuration: ThreadAutoArchiveDuration.OneDay,
+      name: threadName(AGENTS[agentName].label, projectName, prompt),
+      // 1 日だと左の一覧からすぐ消えて追いにくいので、1 週間残す
+      autoArchiveDuration: ThreadAutoArchiveDuration.OneWeek,
     });
+    const now = new Date().toISOString();
     await sessions.set(thread.id, {
       agent: agentName,
       project: projectName,
       sessionId: null,
-      ownerId: interaction.user.id,
+      ownerId,
       model,
       effort,
+      title: oneLine(prompt, 80),
+      channelId: starter.channelId,
+      createdAt: now,
+      lastActivityAt: now,
     });
     void (async () => {
       // スキルはプロンプトの先頭に `/スキル名` として付ける（添付の案内は末尾に付く）
       const withFiles = await receiveFiles(thread.id, withSkill(prompt, skill), file ? [file] : [], (t) => thread.send(t));
       await execute(thread, { agentName, projectName, prompt: withFiles, resumeId: null, model, effort });
     })();
+  }
+
+  /** 作成を 1 件ずつ行う（同時に打たれても、件数と名前の重なりを正しく確かめるため） */
+  let creating = Promise.resolve();
+
+  /** 新しいフォルダを作ってプロジェクトに登録する。prompt があれば、そのままスレッドで作業を始める */
+  async function newFromCommand(interaction) {
+    const name = interaction.options.getString('name', true).trim();
+    const prompt = interaction.options.getString('prompt')?.trim() || null;
+    const agentName = interaction.options.getString('agent') ?? 'claude';
+    const git = interaction.options.getBoolean('git') ?? true;
+    const agent = AGENTS[agentName];
+
+    if (!agent) {
+      await interaction.reply(ephemeral(`エージェント \`${agentName}\` は使えません。`));
+      return;
+    }
+    // 何かを作る前に、スレッドを作れる場所かを確かめる
+    if (prompt && !canStartThread(interaction.channel)) {
+      await interaction.reply(
+        ephemeral('最初の指示を付けるときは、スレッドを作れる通常のテキストチャンネルで実行してください（指示なしならどこでも使えます）。'),
+      );
+      return;
+    }
+
+    await interaction.deferReply();
+    const task = creating.then(async () => {
+      const r = await createProject({
+        name,
+        parentDir: config.projectsRoot,
+        projectsFile: config.projectsFile,
+        projects: config.projects,
+        git,
+      });
+      config.projects[name] = r.dir;
+      return r;
+    });
+    creating = task.catch(() => {});
+
+    let result;
+    try {
+      result = await task;
+    } catch (err) {
+      if (!(err instanceof ProjectError)) throw err;
+      await interaction.editReply(`❌ プロジェクトを作れませんでした: ${err.message}`);
+      return;
+    }
+    log.info(`[new] ${interaction.user.tag} プロジェクト ${name} を作成: ${result.dir}（git: ${result.git}）`);
+
+    const lines = [`📁 プロジェクト \`${name}\` を作りました … \`${result.dir}\``];
+    if (result.git === 'initialized') lines.push('- `git init` 済み');
+    if (result.git === 'failed') lines.push(`- ⚠️ \`git init\` に失敗しました（フォルダは使えます）: ${truncate(result.gitError ?? '', 300)}`);
+    const registered = await registerCommands();
+    if (!registered) lines.push('- ⚠️ コマンドの選択肢を更新できませんでした。Bot を起動し直すと出ます');
+    else if (!prompt) lines.push(`- \`/claude project:${name}\` で作業を頼めます`);
+
+    if (!prompt) {
+      await interaction.editReply(lines.join('\n'));
+      return;
+    }
+    await interaction.editReply(`${lines.join('\n')}\n\n**${agent.label}** · \`${name}\`\n>>> ${truncate(prompt, 1800)}`);
+    const starter = await interaction.fetchReply();
+    await openThread(starter, { agentName, projectName: name, prompt, ownerId: interaction.user.id });
   }
 
   /** スレッドの今の設定を読める形にする */
@@ -363,6 +604,33 @@ export function createBot({ config, sessions, runAgent = defaultRunAgent, log = 
     })();
   }
 
+  /** スマホなどから PC へ送るためのページのリンクを出す（本人にだけ見える返信） */
+  async function uploadFromCommand(interaction) {
+    if (!inbox) {
+      await interaction.reply(ephemeral('大きいファイル用のリンクが未設定です（`scripts/setup-send-link.js` を実行してください）。'));
+      return;
+    }
+    const channelId = interaction.channelId;
+    const { id, url, expiresAt } = await links.createInbox();
+    const dir = path.join(config.dataDir, 'uploads', channelId);
+    void inbox.start({ id, expiresAt, channelId, dir });
+    log.info(`[upload] ${interaction.user.tag} 受け取り箱 ${id} を開きました（${channelId}）`);
+    const inThread = Boolean(sessions.get(channelId));
+    await interaction.reply(
+      ephemeral(
+        [
+          `📤 **[ここを開いてファイルを送ってください](${url})**`,
+          `- <t:${expiresAt}:t> まで使えます（1 回 10 件・1 ファイル 2GB まで）`,
+          `- 届いたものは PC の \`${dir}\` に保存し、このチャンネルでお知らせします`,
+          inThread ? '- このスレッドの次の指示で、エージェントに場所を伝えます' : '',
+          '- このリンクを知っている人は誰でも送れます。人に見せないでください',
+        ]
+          .filter(Boolean)
+          .join('\n'),
+      ),
+    );
+  }
+
   /** エージェントを介さず、PC でコマンドを1回実行する */
   async function execFromCommand(interaction) {
     const command = interaction.options.getString('command', true).trim();
@@ -405,6 +673,12 @@ export function createBot({ config, sessions, runAgent = defaultRunAgent, log = 
 
   /** スレッドでエージェントを1回実行し、進捗と結果を投稿する */
   async function execute(thread, { agentName, projectName, prompt, resumeId, model = null, effort = null }) {
+    // /upload で届いたファイルがあれば、場所をこの指示に書き添えて、一度だけ伝える
+    const pending = sessions.get(thread.id)?.pendingFiles ?? [];
+    if (pending.length) {
+      prompt = withAttachmentNote(prompt, pending);
+      await sessions.set(thread.id, { pendingFiles: [] });
+    }
     const agent = AGENTS[agentName];
     const settings = withRunOptions(config.agents[agentName], { model, effort });
     // await より前に登録して、同じスレッドでの二重実行を防ぐ
@@ -440,6 +714,7 @@ export function createBot({ config, sessions, runAgent = defaultRunAgent, log = 
     };
 
     try {
+      await markStatus(thread, 'running');
       lastRendered = render();
       progressMsg = await thread.send(lastRendered);
       ticker = setInterval(refresh, PROGRESS_INTERVAL_MS);
@@ -473,9 +748,11 @@ export function createBot({ config, sessions, runAgent = defaultRunAgent, log = 
       log.info(`[${thread.id}] ${agent.label} 終了 status=${result.status} exit=${result.exitCode} ${Math.round(result.durationMs / 1000)}s`);
       await refresh();
       await postResult(thread, result);
-      await sendFiles(thread, config.projects[projectName]);
+      await sendFiles(thread, projectName);
+      await markStatus(thread, statusFromResult(result));
     } catch (err) {
       log.error(`[${thread.id}] 実行中に Bot 側でエラー:`, err);
+      await markStatus(thread, 'failed').catch(() => {});
       try {
         await thread.send(`❌ Bot 内部のエラー: ${truncate(err.message, 1500)}`);
       } catch {
@@ -529,6 +806,8 @@ export function createBot({ config, sessions, runAgent = defaultRunAgent, log = 
     start: () => client.login(config.discordToken),
     /** 実行中の作業をすべて止める（終了時用） */
     stopAll: () => {
+      inbox?.stopAll(); // data/inbox.json は残す（次の起動で見張りを続ける）
+      dashboards.stop();
       for (const job of running.values()) {
         job.stopRequested = true;
         job.cancel?.('stopped');

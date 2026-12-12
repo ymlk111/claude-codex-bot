@@ -4,3 +4,4 @@ projects.json
 data/
 logs/
 _send/
+.wrangler/

@@ -121,6 +121,24 @@ export function buildCommands(projectNames, agentSettings = {}) {
       o.setName('project').setDescription('実行する場所（省略すると Bot のフォルダ）').addChoices(...projects),
     );
 
+  // 新しいフォルダを作ってプロジェクトに登録する（prompt があれば、そのまま作業を始める）
+  const newCommand = new SlashCommandBuilder()
+    .setName('new')
+    .setDescription('新しいフォルダを作ってプロジェクトに登録します（指示を書けば、そのまま作業を始めます）')
+    .addStringOption((o) =>
+      o.setName('name').setDescription('プロジェクト名（そのままフォルダ名になります）').setRequired(true).setMaxLength(100),
+    )
+    .addStringOption((o) =>
+      o.setName('prompt').setDescription('最初の指示（書けばスレッドを作って作業を始めます）').setMaxLength(6000),
+    )
+    .addStringOption((o) =>
+      o
+        .setName('agent')
+        .setDescription('最初の指示を任せるエージェント（未指定なら Claude）')
+        .addChoices(...Object.entries(AGENTS).map(([value, a]) => ({ name: a.label, value }))),
+    )
+    .addBooleanOption((o) => o.setName('git').setDescription('git init するか（未指定なら する）'));
+
   return [
     agentCommand('claude', 'Claude Code'),
     agentCommand('codex', 'Codex'),
@@ -129,5 +147,13 @@ export function buildCommands(projectNames, agentSettings = {}) {
     execCommand,
     new SlashCommandBuilder().setName('stop').setDescription('このスレッドで実行中の作業を中断します'),
     new SlashCommandBuilder().setName('projects').setDescription('登録されているプロジェクトの一覧を表示します'),
+    newCommand,
+    new SlashCommandBuilder()
+      .setName('sessions')
+      .setDescription('セッション（スレッド）の一覧を、プロジェクトごとに状態つきで表示します（自分にだけ見えます）')
+      .addStringOption((o) => o.setName('project').setDescription('このプロジェクトだけを、全部表示します').addChoices(...projects)),
+    new SlashCommandBuilder()
+      .setName('upload')
+      .setDescription('スマホなどから PC へ大きいファイル（動画など・2GB まで）を送るリンクを出します（1 時間有効）'),
   ].map((c) => c.toJSON());
 }

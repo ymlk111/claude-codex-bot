@@ -34,7 +34,7 @@ export function safeFileName(name, fallback = 'file') {
 }
 
 /** 同じ名前があれば `name-1.txt` のように番号を足す */
-async function uniquePath(dir, name) {
+export async function uniquePath(dir, name) {
   const ext = path.extname(name);
   const stem = name.slice(0, name.length - ext.length);
   for (let i = 0; i < 100; i += 1) {
@@ -97,38 +97,63 @@ export function withAttachmentNote(prompt, saved) {
 /**
  * 作業フォルダの `_send` にあるファイルを集める（サブフォルダは見ない）。
  * フォルダが無ければ空で返す。
+ *
+ * `files` は Discord に添付するもの、`large` は添付の上限を超えるのでリンクで渡すもの
+ * （`linkMaxBytes` が 0 ならリンクは使えないものとして、超えたものは `skipped` に入る）。
  */
-export async function collectOutgoing(cwd, { maxBytes = MAX_FILE_BYTES, maxFiles = MAX_FILES } = {}) {
+export async function collectOutgoing(cwd, { maxBytes = MAX_FILE_BYTES, maxFiles = MAX_FILES, linkMaxBytes = 0 } = {}) {
   const dir = path.join(cwd, SEND_DIR);
   let entries;
   try {
     entries = await fs.readdir(dir, { withFileTypes: true });
   } catch {
-    return { files: [], skipped: [] };
+    return { files: [], large: [], skipped: [] };
   }
 
   const files = [];
+  const large = [];
   const skipped = [];
   for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
     if (!entry.isFile()) continue; // _sent などのフォルダは対象外
     const full = path.join(dir, entry.name);
     const { size } = await fs.stat(full);
-    if (size > maxBytes) {
-      skipped.push({ name: entry.name, reason: `大きすぎます（${mb(size)}MB / 上限 ${mb(maxBytes)}MB）` });
-    } else if (files.length >= maxFiles) {
+    const viaLink = size > maxBytes;
+    if (viaLink && !linkMaxBytes) {
+      skipped.push({ name: entry.name, reason: `大きすぎます（${mb(size)}MB / 上限 ${mb(maxBytes)}MB。大きいファイル用のリンクが未設定です）` });
+    } else if (viaLink && size > linkMaxBytes) {
+      skipped.push({ name: entry.name, reason: `大きすぎます（${mb(size)}MB / リンクの上限 ${mb(linkMaxBytes)}MB）` });
+    } else if (files.length + large.length >= maxFiles) {
       skipped.push({ name: entry.name, reason: `一度に送れるのは ${maxFiles} 件までです` });
     } else {
-      files.push({ name: entry.name, path: full, size });
+      (viaLink ? large : files).push({ name: entry.name, path: full, size });
     }
   }
-  return { files, skipped };
+  return { files, large, skipped };
 }
 
-/** 送信できたファイルを `_send/_sent` に移す（消さずに残す） */
+/**
+ * 送信できたファイルを `_send/_sent` に移す（消さずに残す）。
+ * @returns {Promise<Array<{ name: string, path: string, size: number, savedPath: string }>>} 移した先つき
+ */
 export async function markSent(files) {
+  const moved = [];
   for (const file of files) {
     const dest = path.join(path.dirname(file.path), SENT_DIR);
     await fs.mkdir(dest, { recursive: true });
-    await fs.rename(file.path, await uniquePath(dest, file.name));
+    const savedPath = await uniquePath(dest, file.name);
+    await fs.rename(file.path, savedPath);
+    moved.push({ ...file, savedPath });
   }
+  return moved;
+}
+
+/**
+ * 送ったファイルの記録を 1 行ずつ足す（data/sent-files.jsonl）。PC のどこに残したかを後から引ける。
+ * @param {string} logFile
+ * @param {Array<object>} entries
+ */
+export async function recordSent(logFile, entries) {
+  if (!entries.length) return;
+  await fs.mkdir(path.dirname(logFile), { recursive: true });
+  await fs.appendFile(logFile, entries.map((e) => `${JSON.stringify(e)}\n`).join(''), 'utf8');
 }

@@ -1,0 +1,12 @@
+// 大きいファイルを 1 時間だけ配る Worker。デプロイは scripts/setup-send-link.js が行う。
+// アカウント ID・URL・署名の鍵はここに書かない（リポジトリは公開。鍵は Worker の secret と data/ に置く）。
+{
+  "name": "codex-bot-send",
+  "main": "index.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "codex-bot-send" }],
+  "vars": { "TTL_SECONDS": "3600" },
+  // 5 分おきに、上げてから 1 時間を過ぎたものを消す
+  "triggers": { "crons": ["*/5 * * * *"] }
+}

@@ -7,7 +7,7 @@ const CODEX_JS = 'C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\\@openai\\c
 const CLAUDE_EXE = 'C:\\Users\\me\\.local\\bin\\claude.exe';
 
 function setup({ env = {}, projects = { 'my-app': 'C:\\my-app' }, existing = [] } = {}) {
-  const files = new Set([`${ROOT}\\projects.json`, CODEX_JS, CLAUDE_EXE, 'C:\\my-app', ...existing]);
+  const files = new Set([`${ROOT}\\projects.json`, CODEX_JS, CLAUDE_EXE, 'C:\\my-app', 'C:\\', ...existing]);
   return loadConfig({
     rootDir: ROOT,
     homeDir: 'C:\\Users\\me',
@@ -106,4 +106,20 @@ test('工数の使える値はエージェントごとに違う（ultra は Code
 
 test('codex が見つからなければエラー', () => {
   assert.throws(() => setup({ env: { APPDATA: 'C:\\elsewhere' } }), /CODEX_PATH/);
+});
+
+test('/new がフォルダを作る場所: 既定は Bot のフォルダと同じ階層', () => {
+  const c = setup();
+  assert.equal(c.projectsRoot, 'C:\\');
+  assert.equal(c.projectsFile, 'C:\\bot\\projects.json');
+  assert.deepEqual(c.warnings, []);
+});
+
+test('/new がフォルダを作る場所: PROJECTS_ROOT で変えられ、無ければ警告する（起動は止めない）', () => {
+  const ok = setup({ env: { PROJECTS_ROOT: 'D:\\work' }, existing: ['D:\\work'] });
+  assert.equal(ok.projectsRoot, 'D:\\work');
+  assert.deepEqual(ok.warnings, []);
+
+  const missing = setup({ env: { PROJECTS_ROOT: 'D:\\nope' } });
+  assert.ok(missing.warnings.some((w) => w.includes('PROJECTS_ROOT') && w.includes('D:\\nope')));
 });

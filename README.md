@@ -27,6 +27,18 @@ Discord から、自宅やオフィスの PC で動く **Claude Code** と **Cod
 | `/exec command:<コマンド>` | **PC でコマンドを1回実行**（エージェントを通しません） |
 | `/stop` | スレッドで実行中の作業を中断 |
 | `/projects` | 登録プロジェクトの一覧 |
+| `/new name:<名前>` | **新しいフォルダを作ってプロジェクトに登録**（`prompt` を付ければそのまま作業開始） |
+| `/upload` | **スマホなどから PC へ大きいファイル（動画など・2GB まで）を送る**リンクを出す（1 時間有効） |
+| `/sessions` | **セッションの一覧**をプロジェクトごと・状態つきで表示（自分にだけ見える。`project:` で絞り込み） |
+
+### セッションを追いやすくする
+
+- スレッドを作ったチャンネルに、Bot が **「📋 セッション一覧」** のメッセージを 1 つ置き、スレッドの状態が変わるたびに書き換えます。
+  プロジェクトごとに、⏳作業中 / ❓確認待ち / ✅完了 / ❌失敗 と最終更新が並び、名前をタップするとそのスレッドへ飛べます
+- 「確認待ち」は、エージェントの回答の最後の段落が質問になっているものです
+- Bot にピン留めの権限が無いときは、一覧のメッセージを長押し → **ピン留め** してください（1 回だけ。以後は Bot が中身を書き換えます）
+- 一覧のメッセージを消しても、次に状態が変わったときに作り直します
+- スレッドは **1 週間**で自動アーカイブされます（以前は 1 日）
 
 実行中は進捗メッセージ（直近の操作と経過時間）が更新され、終わると回答が投稿されます。
 長い回答は分割され、さらに長い場合は `result.md` として添付されます。
@@ -39,14 +51,14 @@ Discord から、自宅やオフィスの PC で動く **Claude Code** と **Cod
 | | model | effort |
 |---|---|---|
 | `/claude` | opus / sonnet / fable / haiku | low / medium / high / xhigh / max |
-| `/codex` | gpt-6.2-sol / gpt-6.2-astra / gpt-6.1-terra / gpt-6-luna | low / medium / high / xhigh / max / ultra |
+| `/codex` | gpt-6.2-sol / gpt-6.3-astra / gpt-6.1-terra / gpt-6-luna | low / medium / high / xhigh / max / ultra |
 
 Codex のモデルの目安:
 
 | モデル | 向いている作業 |
 |---|---|
 | `gpt-6.2-sol` | 最新の主力。ふだんの開発 |
-| `gpt-6.2-astra` | 最上位。いちばん難しい作業 |
+| `gpt-6.3-astra` | 最上位。いちばん難しい作業（Codex CLI 0.177 以降が必要。古いと「ChatGPT アカウントでは使えない」と出ます） |
 | `gpt-6.1-terra` | 画像の理解やブラウザ操作が得意 |
 | `gpt-6-luna` | 速くて安い。簡単な作業 |
 
@@ -139,8 +151,59 @@ npm run models -- claude opus,claude-opus-5-5     # 試したいモデルを指�
 - エージェントが**作業フォルダ直下の `_send` フォルダ**に置いたファイルが、作業の最後に自動で添付されます
 - 「このログを Discord に送って」と頼めば、エージェントが `_send` に置きます
 - 送信できたものは `_send/_sent/` に移動します（**消えません**）。送れなかったものは `_send` に残ります
+- **10MB を超えるもの（動画など。2GB まで）は、1 時間だけ有効なダウンロードリンク**で届きます（下の「大きいファイル」）
+- 送ったものは、PC のどこに残したかを Discord に表示し、`data/sent-files.jsonl` にも 1 行ずつ記録します
 
-上限はどちらも **1ファイル 10MB・一度に 10 件**です。
+上限は、渡すほうが **1ファイル 10MB**、受け取るほうが **添付 10MB・リンク 2GB**、どちらも **一度に 10 件**です。
+
+### 大きいファイル（動画など）
+
+10MB を超えるファイルは Cloudflare（R2 + Worker）に上げ、リンクを投稿します。
+
+- リンクは **1 時間で無効**になり、ファイルも **1 時間で消えます**（Worker が 5 分おきに消します。止まったときの保険として R2 の「1 日で消す」ルールもあります）
+- 動画はスマホのブラウザでそのまま再生・シークできます
+- **期限内は、リンクを知っている人なら誰でも開けます。** 署名つきなので、推測やリンクの書き換えでは開けません
+- PC には `_send/_sent/` に残ります（消すのは Cloudflare 側だけ）
+
+**逆向き（スマホなど → PC）は `/upload`** — 10MB を超えて Discord に添付できないものを送れます。
+
+1. 送りたいチャンネルかスレッドで `/upload` を打つ（リンクは**本人にだけ**見える返信で届きます）
+2. リンクを開き、ファイルを選んで「送る」（1 回 10 件・1 ファイル 2GB まで。リンクは 1 時間有効）
+3. Bot が数秒おきに見に行き、届いたものを PC の `data/uploads/<チャンネルID>/` に保存して、そのチャンネルに場所を知らせます。
+   Cloudflare 側からはすぐ消します
+4. Bot のスレッドで使った場合は、次の指示のときにエージェントへ保存場所を伝えます
+
+受け取った記録は `data/received-files.jsonl` に残ります。開いているリンクは `data/inbox.json` に残るので、途中で Bot を起動し直しても受け取りを続けます。
+**リンクを知っている人は誰でも PC へ送れます。** 人に見せないでください。
+
+**用意する（1 回だけ）** — wrangler で Cloudflare にログインしてある PC で:
+
+```powershell
+$env:WRANGLER = "C:\どこかの\node_modules\wrangler\bin\wrangler.js"
+node scripts\setup-send-link.js
+```
+
+バケット `codex-bot-send` と Worker `codex-bot-send` を作り、接続先と署名の鍵を `data/send-link.json` に保存します（`.env` は使いません）。
+最後に実物で上げ下ろしを確かめます。終わったら Bot を起動し直してください。`data/send-link.json` が無ければ、今までどおり 10MB までです。
+
+> Claude デスクトップアプリの中で `wrangler login` した場合、ログイン情報はアプリ専用の場所にあります。
+> そのときは `$env:XDG_CONFIG_HOME = "$env:LOCALAPPDATA\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Roaming\xdg.config"` を付けて実行してください。
+
+### 新しいプロジェクトを始める
+
+`/new name:my-tool` で新しいフォルダ（既定では `C:\my-tool`）を作り、`git init` して `projects.json` に登録します。
+**Bot を起動し直さなくても、すぐ `/claude` `/codex` `/exec` の選択肢に出ます。**
+
+| オプション | 内容 |
+|---|---|
+| `name`（必須） | プロジェクト名。そのままフォルダ名になります（空白と `< > : " / \ \| ? *` は使えません） |
+| `prompt` | 最初の指示。書くとスレッドを作り、作ったフォルダで作業を始めます |
+| `agent` | `prompt` を任せるエージェント（未指定なら Claude） |
+| `git` | `False` にすると `git init` しません |
+
+- **すでにあるフォルダと、登録済みの名前（大文字小文字だけ違うものも含む）は断ります。** 既存のフォルダには一切触りません
+- フォルダを作る場所は `.env` の `PROJECTS_ROOT` で変えられます（未指定なら Bot のフォルダと同じ階層）
+- プロジェクトは 25 件までです（Discord の選択肢の上限）。超えるときは `projects.json` から使わないものを外してください
 
 ### コマンドを直接実行する
 
@@ -240,6 +303,7 @@ notepad projects.json
 
 左が Discord のコマンドに表示される名前、右が実際のフォルダです。
 **存在しないフォルダは起動時に警告を出して除外されます。**
+Discord の `/new` で作ったプロジェクトは、ここに自動で追記されます。
 
 ### 5. CLI にログインする
 
@@ -283,7 +347,7 @@ powershell -ExecutionPolicy Bypass -File scripts\install-startup.ps1 -StartNow
 - ログ: `logs\bot.log`
 - 止める: `powershell -ExecutionPolicy Bypass -File scripts\stop-bot.ps1`
 - 自動起動をやめる: `powershell -ExecutionPolicy Bypass -File scripts\uninstall-startup.ps1`
-- **`.env` や `projects.json` を変えたら、止めてから `install-startup.ps1 -StartNow` で起動し直してください**
+- **`.env` や `projects.json` を手で変えたら（`/new` で作ったときは不要）、止めてから `install-startup.ps1 -StartNow` で起動し直してください**
 - **PC がスリープすると Bot も止まります。** 外から使うなら、Windows の設定 → システム → 電源 でスリープを「なし」にしてください
 
 ---
@@ -300,6 +364,7 @@ powershell -ExecutionPolicy Bypass -File scripts\install-startup.ps1 -StartNow
 - Bot トークンが漏れたら、すぐ Developer Portal で **Reset Token** してください
 - Bot のトークンなどの設定値は、Claude / Codex には渡していません（`src/env.js` で除外しています）
 - Bot の投稿ではメンション（@everyone など）が通知されないようにしています
+- 大きいファイルのリンクは、**1 時間のあいだ誰でも開けます**。スレッドを人に見せるときは注意してください。署名の鍵は `data/send-link.json` と Worker の secret にだけあります
 - `.env` `projects.json` `data/` `logs/` `_send/` は `.gitignore` 済みです。**フォークして公開する際も、これらをコミットしないよう注意してください**
 
 ### 会話の履歴について
@@ -345,6 +410,11 @@ src/
   format.js       メッセージ分割・進捗表示
   exec.js         /exec のコマンド実行と結果の整形
   skills.js       スキルの検出と、プロンプトへの付け方
+  newProject.js   /new のフォルダ作成・git init・projects.json への追記
+  sendLink.js     大きいファイルを Worker へ上げて、1 時間だけ有効なリンクにする。/upload の箱の操作
+  inbox.js        /upload の箱を見張り、届いたものを PC に取り出す（data/inbox.json で起動し直しても続ける）
+  dashboard.js    セッション一覧（状態の判定・表示・チャンネルごとの一覧メッセージの書き換え。data/dashboards.json）
+worker/           大きいファイルをやり取りする Cloudflare Worker（署名の確認・Range・アップロード用ページ・1 時間で消す定期実行）
   agents/         claude / codex それぞれの起動引数と出力の読み方
 scripts/          自動起動・停止・お試し実行・モデルの確認
 tests/            node:test のテスト
